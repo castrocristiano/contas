@@ -41,6 +41,7 @@ from contas.application.use_cases.transactions import (
     GetInstallmentPlanUseCase,
     GetStatementUseCase,
     RecordTransactionUseCase,
+    UpdateTransactionStatusUseCase,
 )
 from contas.infrastructure.repositories.account import SQLAlchemyAccountRepository
 from contas.infrastructure.repositories.budget import SQLAlchemyBudgetRepository
@@ -84,6 +85,7 @@ class Container:
     get_installment_plan_uc: GetInstallmentPlanUseCase
     delete_transaction_uc: DeleteTransactionUseCase
     clear_transaction_uc: ClearTransactionUseCase
+    update_transaction_status_uc: UpdateTransactionStatusUseCase
     get_financial_summary_uc: GetFinancialSummaryUseCase
     get_dashboard_projections_uc: GetDashboardProjectionsUseCase
 
@@ -129,6 +131,9 @@ def get_container() -> Container:
         get_installment_plan_uc=GetInstallmentPlanUseCase(transaction_repo),
         delete_transaction_uc=DeleteTransactionUseCase(account_repo, transaction_repo),
         clear_transaction_uc=ClearTransactionUseCase(account_repo, transaction_repo),
+        update_transaction_status_uc=UpdateTransactionStatusUseCase(
+            account_repo, transaction_repo
+        ),
         get_financial_summary_uc=GetFinancialSummaryUseCase(account_repo),
         get_dashboard_projections_uc=GetDashboardProjectionsUseCase(
             account_repo, transaction_repo

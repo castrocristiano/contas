@@ -28,7 +28,8 @@ specs/
 ├── 021-keycloak-identity-and-auth/
 ├── 022-golang-cicd/
 ├── 023-settlement-filters/
-└── 024-dynamic-llm-models/
+├── 024-dynamic-llm-models/
+└── 025-toggle-transaction-status/
     ├── spec.md        # Especificação detalhada com Requisitos Funcionais e Critérios de Sucesso
     ├── plan.md        # Desenho de arquitetura, contratos e fluxos envolvidos
     └── tasks.md       # Lista de tarefas atômicas executadas com marcação de progresso [x]

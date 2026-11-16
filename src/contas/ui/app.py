@@ -412,7 +412,7 @@ def main():
                     selected_tx_rows = edited_stmt_df[edited_stmt_df["Selecionar"]]
                     sel_tx_count = len(selected_tx_rows)
 
-                    # Ações de Gerenciamento: Liquidar e Excluir
+                    # Ações de Gerenciamento: Liquidar, Reverter para Pendente e Excluir
                     with st.expander(
                         "✅ Liquidar Lançamentos (Marcar como Pago/Liquidado)",
                         expanded=False,
@@ -512,6 +512,113 @@ def main():
                         else:
                             st.info(
                                 "Não há transações pendentes nesta conta no período filtrado."
+                            )
+
+                    with st.expander(
+                        "⏳ Reverter para Pendente (Desfazer Liquidação)",
+                        expanded=False,
+                    ):
+                        st.caption(
+                            "Reverta para o status pendente uma ou mais transações já liquidadas selecionadas na tabela acima, "
+                            "ou selecione uma avulsa abaixo. Ao reverter para pendente, o valor que havia sido debitado/creditado no saldo da conta é estornado automaticamente."
+                        )
+
+                        cleared_selected_rows = selected_tx_rows[
+                            selected_tx_rows["Status"] == "Liquidado"
+                        ]
+                        cleared_sel_count = len(cleared_selected_rows)
+
+                        if cleared_sel_count > 0:
+                            st.info(
+                                f"📌 Há **{cleared_sel_count}** transação(ões) **liquidada(s)** selecionada(s) na tabela."
+                            )
+                            col_revert_batch, _ = st.columns([1, 3])
+                            with col_revert_batch:
+                                if st.button(
+                                    f"⏳ Reverter {cleared_sel_count} Lançamento(s) para Pendente",
+                                    type="primary",
+                                    key=f"btn_revert_selected_tx_{selected_acc['id']}",
+                                ):
+                                    revert_success = 0
+                                    revert_errors = []
+                                    with st.spinner(
+                                        f"Revertendo {cleared_sel_count} transações para pendente..."
+                                    ):
+                                        for _, row in cleared_selected_rows.iterrows():
+                                            tx_id = UUID(row["ID"])
+                                            res = (
+                                                UIService.revert_transaction_to_pending(
+                                                    transaction_id=tx_id,
+                                                    user_id=current_user_id,
+                                                )
+                                            )
+                                            if "error" in res:
+                                                revert_errors.append(
+                                                    f"{row['Descrição']}: {res['error']['message']}"
+                                                )
+                                            else:
+                                                revert_success += 1
+                                    if revert_success > 0:
+                                        st.success(
+                                            f"🎉 {revert_success} lançamento(s) revertido(s) para pendente com sucesso! O saldo da conta foi restaurado."
+                                        )
+                                    if revert_errors:
+                                        st.error(
+                                            "Erros ao reverter para pendente:\n"
+                                            + "\n".join(revert_errors)
+                                        )
+                                    st.session_state[statement_state_key] = False
+                                    st.rerun()
+                            st.divider()
+
+                        cleared_txs = [t for t in txs if t["status"] == "cleared"]
+                        if cleared_txs:
+                            cleared_options = {
+                                f"{datetime.fromisoformat(t['transaction_date']).strftime('%d/%m/%Y')} - {t['description']} ({format_currency(t['amount'])}) [{t['id'][:8]}]": t
+                                for t in cleared_txs
+                            }
+                            selected_cleared_label = st.selectbox(
+                                "Ou escolha uma transação liquidada avulsa para reverter:",
+                                options=list(cleared_options.keys()),
+                                key=f"select_tx_revert_{selected_acc['id']}",
+                            )
+                            if selected_cleared_label:
+                                chosen_revert_tx = cleared_options[
+                                    selected_cleared_label
+                                ]
+                                col_rev_btn, _ = st.columns([1, 4])
+                                with col_rev_btn:
+                                    if st.button(
+                                        "Confirmar Reversão para Pendente",
+                                        type="primary",
+                                        key=f"btn_confirm_revert_tx_{selected_acc['id']}",
+                                    ):
+                                        rev_res = (
+                                            UIService.revert_transaction_to_pending(
+                                                transaction_id=UUID(
+                                                    chosen_revert_tx["id"]
+                                                ),
+                                                user_id=current_user_id,
+                                            )
+                                        )
+                                        if "error" in rev_res:
+                                            st.error(
+                                                f"Erro ao reverter: {rev_res['error']['message']}"
+                                            )
+                                        else:
+                                            st.success(
+                                                rev_res.get(
+                                                    "message",
+                                                    "Transação revertida para pendente com sucesso!",
+                                                )
+                                            )
+                                            st.session_state[statement_state_key] = (
+                                                False
+                                            )
+                                            st.rerun()
+                        else:
+                            st.info(
+                                "Não há transações liquidadas nesta conta no período filtrado."
                             )
 
                     with st.expander("🗑️ Excluir Lançamentos"):

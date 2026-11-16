@@ -437,6 +437,36 @@ _TOOLS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "update_transaction_status",
+            "description": (
+                "Atualiza o status de uma transação financeira para 'cleared' (liquidada/paga) ou 'pending' (pendente). "
+                "Ao reverter para pendente, o valor debitado ou creditado no saldo da conta é estornado automaticamente. "
+                "Use para reverter pagamentos indevidos, desfazer liquidações ou alternar status de lançamentos."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "transaction_id": {
+                        "type": "string",
+                        "description": "UUID da transação a ter o status alterado.",
+                    },
+                    "new_status": {
+                        "type": "string",
+                        "enum": ["cleared", "pending"],
+                        "description": "Novo status desejado ('cleared' para liquidado ou 'pending' para pendente).",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Breve descrição ou identificação do lançamento.",
+                    },
+                },
+                "required": ["transaction_id", "new_status"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "delete_account",
             "description": (
                 "Exclui ou desativa uma ou mais contas financeiras. "
@@ -785,6 +815,21 @@ def execute_pending_action(pending: PendingAction) -> dict[str, Any]:
         logger.info("clear_transaction result: %s", res)
         return res
 
+    if pending.tool_name == "update_transaction_status":
+        tx_id_str = args.get("transaction_id")
+        new_status = args.get("new_status")
+        if not tx_id_str or not new_status:
+            return {
+                "error": {"message": "ID da transação e novo status são obrigatórios."}
+            }
+        res = UIService.update_transaction_status(
+            transaction_id=UUID(tx_id_str),
+            new_status=new_status,
+            user_id=pending.user_id,
+        )
+        logger.info("update_transaction_status result: %s", res)
+        return res
+
     if pending.tool_name == "delete_account":
         force_cascade = args.get("force_cascade", False)
         acc_names = args.get("account_names") or []
@@ -958,6 +1003,21 @@ def _build_action_summary(
             f"*O valor será debitado/creditado no saldo da conta.*"
         )
 
+    if name == "update_transaction_status":
+        desc = (
+            args.get("description") or f"ID `{args.get('transaction_id', '')[:8]}...`"
+        )
+        new_status = args.get("new_status", "pending")
+        if new_status == "pending":
+            return (
+                f"⏳ **Reverter lançamento para pendente (desfazer liquidação)**: {desc}\n\n"
+                f"*O saldo da conta será restaurado automaticamente.*"
+            )
+        return (
+            f"✅ **Liquidar lançamento (marcar como pago/efetivado)**: {desc}\n\n"
+            f"*O valor será debitado/creditado no saldo da conta.*"
+        )
+
     if name == "delete_account":
         force = args.get("force_cascade", False)
         force_note = (
@@ -1000,7 +1060,8 @@ Diretrizes:
 - Ao registrar compras parceladas (`record_transaction`), se o usuário disser "em 10x", "em 10 vezes", "parcelado em 3x", etc., você DEVE preencher `total_installments`. Se o valor fornecido for o da parcela (ex: "10 vezes de 216.81"), preencha `amount="216.81"` e `total_amount="2168.10"`. Se o valor fornecido for o valor total (ex: "compra de 1000 em 10x"), preencha `total_amount="1000.00"` e `amount="100.00"`.
 - Se o usuário pedir para excluir ou desativar múltiplas contas de uma só vez (ex: "apague as contas X, Y e Z"), use `delete_account` passando a lista de nomes no campo `account_names`.
 - Se o usuário pedir para excluir um lançamento por descrição ou valor (sem saber o ID), primeiro consulte `get_statement` para obter o `id` da transação antes de propor a ação `delete_transaction`.
-- Se o usuário pedir para liquidar, pagar, marcar como pago ou efetivar um lançamento pendente, consulte `get_statement` se necessário para achar o `id` e proponha a ação `clear_transaction`.
+- Se o usuário pedir para liquidar, pagar, marcar como pago ou efetivar um lançamento pendente, consulte `get_statement` se necessário para achar o `id` e proponha a ação `clear_transaction` ou `update_transaction_status` com `new_status='cleared'`.
+- Se o usuário pedir para reverter um lançamento liquidado de volta para pendente, consulte `get_statement` se necessário para achar o `id` e proponha a ação `update_transaction_status` com `new_status='pending'`.
 - Formate valores monetários sempre como R$ X.XXX,XX (padrão brasileiro).
 - Se dados de ferramentas contiverem um campo "error", informe o usuário de forma amigável.
 - Se o usuário pedir algo que não é possível com os dados disponíveis, explique gentilmente.
@@ -1015,6 +1076,7 @@ _WRITE_TOOLS: frozenset[str] = frozenset(
         "set_budget",
         "delete_transaction",
         "clear_transaction",
+        "update_transaction_status",
         "delete_account",
     }
 )

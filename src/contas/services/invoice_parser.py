@@ -128,6 +128,61 @@ class ChatRefinementContainer(BaseModel):
     )
 
 
+_DATE_TX_RE = re.compile(
+    r"(?:^|\s)(?P<date>\d{2}/\d{2}(?:/\d{2,4})?)\s+(?P<first_char>[A-Za-zÀ-ÿ*#])"
+)
+
+_KEYWORDS_TO_SPLIT = (
+    "lançamentos:",
+    "data estabelecimento",
+    "valor em r$",
+)
+
+
+def _split_embedded_headers(item_text: str) -> list[str]:
+    lower_text = item_text.lower()
+    for kw in _KEYWORDS_TO_SPLIT:
+        idx = lower_text.find(kw)
+        if idx > 0:
+            prefix = item_text[:idx].strip()
+            suffix = item_text[idx:].strip()
+            if prefix and suffix:
+                return [prefix, suffix]
+    return [item_text]
+
+
+def _process_line_transactions(stripped: str, original_line: str) -> list[str]:
+    matches = list(_DATE_TX_RE.finditer(stripped))
+    if not matches:
+        return [original_line]
+
+    # If there are multiple transactions on the same line
+    if len(matches) > 1:
+        lines: list[str] = []
+        first_start = matches[0].start()
+        prefix = stripped[:first_start].strip()
+        if prefix:
+            lines.append(prefix)
+
+        for i in range(len(matches)):
+            start = matches[i].start()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(stripped)
+            item = stripped[start:end].strip()
+            lines.extend(_split_embedded_headers(item))
+        return lines
+
+    # Single transaction: check if preceded by a header (e.g. TITULAR / CARTÃO / final XXXX)
+    first_start = matches[0].start()
+    prefix = stripped[:first_start].strip()
+    if prefix:
+        lower_pfx = prefix.lower()
+        if any(h in lower_pfx for h in ("final", "cartão", "cartao", "titular")):
+            tx_part = stripped[first_start:].strip()
+            return [prefix, tx_part]
+
+    return [original_line]
+
+
 def preprocess_invoice_text(text: str) -> str:
     """Pre-process extracted raw invoice text to split concatenated columns and isolate transactions.
 
@@ -138,96 +193,12 @@ def preprocess_invoice_text(text: str) -> str:
     if not text:
         return text
 
-    # Pattern to match transactions embedded in run-on text or concatenated columns:
-    # Starts with a date DD/MM or DD/MM/YYYY followed by a merchant name (letters/#/*/_/-),
-    # then the amount, and finishes before the next transaction date or end of line.
-    tx_start_pattern = re.compile(
-        r"(?:^|\s+)(?P<date>\d{2}/\d{2}(?:/\d{2,4})?)\s+(?P<rest>[A-Za-zÀ-ÿ0-9_\-\*\#].*?[-]?\s*\d+[\.,]\d{2}.*?)(?=(?:\s+\d{2}/\d{2}(?:/\d{2,4})?\s+[A-Za-zÀ-ÿ0-9_\-\*\#])|$)",
-        re.DOTALL,
-    )
-
-    # 1. Regex to split joined two-column transaction lines with immediate date separation:
-    two_col_tx_pattern = re.compile(
-        r"^(\d{2}/\d{2}(?:/\d{2,4})?.*?[-]?\d+[\.,]\d{2})\s+(\d{2}/\d{2}(?:/\d{2,4})?.*)$"
-    )
-
-    # 2. Regex to split cardholder/card number header concatenated with transaction on same line:
-    header_tx_pattern = re.compile(
-        r"^(.*?(?:final\s*\d+[^\d]*|\bCART[ÃA]O\b[^\d]*|\bTITULAR\b[^\d]*))\s+(\d{2}/\d{2}(?:/\d{2,4})?.*[-]?\d+[\.,]\d{2}.*)$",
-        re.IGNORECASE,
-    )
-
-    # 3. Regex to split words where a date is glued directly without spaces:
-    glued_date_pattern = re.compile(
-        r"^(.*?)([A-Za-zÀ-ÿ]+)(\d{2}/\d{2}(?:/\d{2,4})?\s+.*[-]?\d+[\.,]\d{2}.*)$"
-    )
-
-    lines = text.split("\n")
     processed_lines: list[str] = []
-
-    for line in lines:
+    for line in text.split("\n"):
         stripped = line.strip()
         if not stripped:
             continue
-
-        # Check if line has multiple concatenated transactions (e.g. Itaú table columns without newlines)
-        matches = list(tx_start_pattern.finditer(stripped))
-        if len(matches) > 1:
-            first_start = matches[0].start()
-            prefix = stripped[:first_start].strip()
-            if prefix:
-                processed_lines.append(prefix)
-
-            for m in matches:
-                item_text = f"{m.group('date')} {m.group('rest')}".strip()
-                header_match = re.search(
-                    r"(.*?)(Lançamentos:.*|DATA\s+ESTABELECIMENTO.*|VALOR\s+EM\s+R\$.*)",
-                    item_text,
-                    re.IGNORECASE,
-                )
-                if header_match and header_match.group(1).strip():
-                    processed_lines.append(header_match.group(1).strip())
-                    processed_lines.append(header_match.group(2).strip())
-                else:
-                    processed_lines.append(item_text)
-            continue
-        elif len(matches) == 1:
-            # Check if there is a header before the single transaction
-            first_start = matches[0].start()
-            prefix = stripped[:first_start].strip()
-            if prefix and (
-                "final" in prefix.lower()
-                or "cartão" in prefix.lower()
-                or "cartao" in prefix.lower()
-                or "titular" in prefix.lower()
-            ):
-                processed_lines.append(prefix)
-                processed_lines.append(stripped[first_start:].strip())
-                continue
-
-        m_col = two_col_tx_pattern.match(stripped)
-        if m_col:
-            processed_lines.append(m_col.group(1).strip())
-            processed_lines.append(m_col.group(2).strip())
-            continue
-
-        m_hdr = header_tx_pattern.match(stripped)
-        if m_hdr:
-            processed_lines.append(m_hdr.group(1).strip())
-            processed_lines.append(m_hdr.group(2).strip())
-            continue
-
-        m_glue = glued_date_pattern.match(stripped)
-        if m_glue and not stripped.startswith("http"):
-            prefix = (m_glue.group(1) + m_glue.group(2)).strip()
-            suffix = m_glue.group(3).strip()
-            if prefix:
-                processed_lines.append(prefix)
-            if suffix:
-                processed_lines.append(suffix)
-            continue
-
-        processed_lines.append(line)
+        processed_lines.extend(_process_line_transactions(stripped, line))
 
     return "\n".join(processed_lines)
 

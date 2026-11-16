@@ -13,6 +13,7 @@ from contas.schemas.transaction import (
     GetInstallmentPlanInput,
     GetStatementInput,
     RecordTransactionInput,
+    UpdateTransactionStatusInput,
 )
 
 
@@ -68,4 +69,13 @@ def register_transaction_tools(mcp: MCPServer) -> None:
         """Mark a pending transaction as cleared (paid/settled) and atomically update account balances."""
         return await _execute_uc(
             lambda: get_container().clear_transaction_uc.execute(payload)
+        )
+
+    @mcp.tool()
+    async def update_transaction_status(
+        payload: UpdateTransactionStatusInput,
+    ) -> dict:
+        """Update transaction status to 'cleared' or 'pending', atomically updating or reverting account balances."""
+        return await _execute_uc(
+            lambda: get_container().update_transaction_status_uc.execute(payload)
         )

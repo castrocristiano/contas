@@ -16,6 +16,7 @@ from contas.application.use_cases.accounts import (
 )
 from contas.application.use_cases.transactions import (
     RecordTransactionUseCase,
+    UpdateTransactionStatusUseCase,
 )
 from contas.domain.entities import Account, Category, Transaction
 from contas.domain.enums import (
@@ -25,6 +26,7 @@ from contas.domain.enums import (
 )
 from contas.domain.errors import (
     AccountNotFoundError,
+    TransactionNotFoundError,
 )
 from contas.schemas.account import (
     CreateAccountInput,
@@ -33,6 +35,7 @@ from contas.schemas.account import (
 )
 from contas.schemas.transaction import (
     RecordTransactionInput,
+    UpdateTransactionStatusInput,
 )
 
 
@@ -709,3 +712,166 @@ async def test_clear_transaction_use_case_and_user_isolation():
     assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
         "0.00"
     )
+
+
+@pytest.mark.anyio
+async def test_update_transaction_status_use_case_revert_and_clear():
+    account_repo = InMemoryAccountRepository()
+    transaction_repo = InMemoryTransactionRepository()
+    category_repo = InMemoryCategoryRepository()
+
+    record_uc = RecordTransactionUseCase(account_repo, transaction_repo, category_repo)
+    update_uc = UpdateTransactionStatusUseCase(account_repo, transaction_repo)
+
+    user1 = uuid4()
+    user2 = uuid4()
+
+    # 1. EXPENSE: Initial balance R$ 1000.00
+    acc = Account(
+        name="Cartão Crédito",
+        account_type=AccountType.CREDIT_CARD,
+        balance=Decimal("1000.00"),
+        user_id=user1,
+    )
+    await account_repo.create(acc)
+
+    # Create expense as CLEARED -> balance becomes 900.00
+    res = await record_uc.execute(
+        RecordTransactionInput(
+            amount="100.00",
+            transaction_type=TransactionType.EXPENSE,
+            source_account_id=acc.id,
+            description="Supermercado",
+            status=TransactionStatus.CLEARED,
+            user_id=user1,
+        )
+    )
+    tx_id = UUID(res["id"])
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "900.00"
+    )
+
+    # Multi-tenant test: user2 cannot update user1's transaction
+    invalid_user_input = UpdateTransactionStatusInput(
+        transaction_id=tx_id,
+        new_status=TransactionStatus.PENDING,
+        user_id=user2,
+    )
+    with pytest.raises(TransactionNotFoundError):
+        await update_uc.execute(invalid_user_input)
+
+    # Revert to PENDING: balance is restored to 1000.00 (+100.00)
+    rev_res = await update_uc.execute(
+        UpdateTransactionStatusInput(
+            transaction_id=tx_id,
+            new_status=TransactionStatus.PENDING,
+            user_id=user1,
+        )
+    )
+    assert rev_res["new_status"] == "pending"
+    assert rev_res["previous_status"] == "cleared"
+    assert rev_res["source_account"]["new_balance"] == "1000.00"
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "1000.00"
+    )
+
+    # Calling PENDING again is idempotent
+    rev_again = await update_uc.execute(
+        UpdateTransactionStatusInput(
+            transaction_id=tx_id,
+            new_status=TransactionStatus.PENDING,
+            user_id=user1,
+        )
+    )
+    assert rev_again["new_status"] == "pending"
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "1000.00"
+    )
+
+    # Clear it again: balance debited back to 900.00
+    clr_res = await update_uc.execute(
+        UpdateTransactionStatusInput(
+            transaction_id=tx_id,
+            new_status=TransactionStatus.CLEARED,
+            user_id=user1,
+        )
+    )
+    assert clr_res["new_status"] == "cleared"
+    assert clr_res["source_account"]["new_balance"] == "900.00"
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "900.00"
+    )
+
+    # 2. INCOME: Reverting CLEARED income removes money from balance
+    inc_tx = await record_uc.execute(
+        RecordTransactionInput(
+            amount="500.00",
+            transaction_type=TransactionType.INCOME,
+            source_account_id=acc.id,
+            description="Freelance",
+            status=TransactionStatus.CLEARED,
+            user_id=user1,
+        )
+    )
+    inc_tx_id = UUID(inc_tx["id"])
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "1400.00"
+    )
+
+    rev_inc = await update_uc.execute(
+        UpdateTransactionStatusInput(
+            transaction_id=inc_tx_id,
+            new_status=TransactionStatus.PENDING,
+            user_id=user1,
+        )
+    )
+    assert rev_inc["new_status"] == "pending"
+    assert rev_inc["source_account"]["new_balance"] == "900.00"
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "900.00"
+    )
+
+    # 3. TRANSFER: Reverting CLEARED transfer restores source and deducts destination
+    acc_dest = Account(
+        name="Poupança",
+        account_type=AccountType.SAVINGS,
+        balance=Decimal("200.00"),
+        user_id=user1,
+    )
+    await account_repo.create(acc_dest)
+
+    trf_tx = await record_uc.execute(
+        RecordTransactionInput(
+            amount="100.00",
+            transaction_type=TransactionType.TRANSFER,
+            source_account_id=acc.id,
+            destination_account_id=acc_dest.id,
+            description="Transferência Poupança",
+            status=TransactionStatus.CLEARED,
+            user_id=user1,
+        )
+    )
+    trf_id = UUID(trf_tx["id"])
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "800.00"
+    )
+    assert (
+        await account_repo.get_by_id(acc_dest.id, user_id=user1)
+    ).balance == Decimal("300.00")
+
+    rev_trf = await update_uc.execute(
+        UpdateTransactionStatusInput(
+            transaction_id=trf_id,
+            new_status=TransactionStatus.PENDING,
+            user_id=user1,
+        )
+    )
+    assert rev_trf["new_status"] == "pending"
+    assert rev_trf["source_account"]["new_balance"] == "900.00"
+    assert rev_trf["destination_account"]["new_balance"] == "200.00"
+    assert (await account_repo.get_by_id(acc.id, user_id=user1)).balance == Decimal(
+        "900.00"
+    )
+    assert (
+        await account_repo.get_by_id(acc_dest.id, user_id=user1)
+    ).balance == Decimal("200.00")

@@ -55,7 +55,7 @@ O projeto segue estritamente os preceitos da **Clean Architecture (Onion / Hexag
 flowchart TD
     subgraph UI_MCP["Camada de Entrada / Apresentação"]
         StreamlitApp["Streamlit Web UI<br>(Dashboard, Faturas, Chat)"]
-        MCPServer["MCP Server<br>(14 Ferramentas Expostas)"]
+        MCPServer["MCP Server<br>(15 Ferramentas Expostas)"]
     end
 
     subgraph Application["Camada de Aplicação (Use Cases & Ports)"]
@@ -100,7 +100,7 @@ flowchart TD
 | :--- | :--- |
 | **🔐 Autenticação & Keycloak OIDC** | Login SSO e Direct Grant via Keycloak (realm `contas`), cadastro local com `bcrypt`, mapeamento de roles (`admin`/`user`) e painel administrativo de aprovação de usuários. |
 | **🏢 Isolamento Multi-Tenant** | Todas as contas, categorias, transações e orçamentos são vinculados a um `user_id`. Nenhum dado é compartilhado entre usuários. |
-| **📊 Dashboard & Extrato** | Visão patrimonial, saldo acumulado e projetado (com abatimento de pendências), gráfico de despesas por categoria, filtros de liquidação (todas, apenas pendentes ou já quitadas), filtros por data de lançamento ou vencimento, quitação de pendências e busca textual. |
+| **📊 Dashboard & Extrato** | Visão patrimonial, saldo acumulado e projetado (com abatimento de pendências), gráfico de despesas por categoria, filtros de liquidação (todas, apenas pendentes ou já quitadas), filtros por data de lançamento ou vencimento, quitação ou reversão de status (liquidar/reverter para pendente com ajuste automático de saldo) em lote ou individual, e busca textual. |
 | **💳 Compras Parceladas** | Registro de compras em parcelas com projeção automática em cascata, cálculo de valor total e consulta de plano de quitação. |
 | **🧾 Importação de Fatura PDF** | Leitura automatizada de faturas de cartão de crédito em PDF (ex: Nubank, Itaú, Inter) com o modelo **OpenAI `gpt-4o`** e seleção dinâmica de modelos da conta OpenAI, seleção interativa de conta de destino, reconciliação matemática e importação em lote. |
 | **💬 Assistente de Chat com IA** | Chat financeiro integrado que entende perguntas em linguagem natural e utiliza ferramentas MCP para consultar e gerenciar suas finanças. |
@@ -130,7 +130,7 @@ flowchart TD
 
 ## 🔌 Ferramentas MCP (Model Context Protocol)
 
-O servidor MCP expõe **14 ferramentas tipadas** que permitem a qualquer IA interagir com as finanças:
+O servidor MCP expõe **15 ferramentas tipadas** que permitem a qualquer IA interagir com as finanças:
 
 ```text
 contas-server (MCP)
@@ -140,6 +140,7 @@ contas-server (MCP)
 ├── delete_account           -> Exclui ou desativa conta (com opção cascade)
 ├── record_transaction       -> Registra receita, despesa, transferência ou parcelamento
 ├── clear_transaction        -> Liquida transação pendente aplicando o impacto no saldo
+├── update_transaction_status -> Atualiza status (cleared/pending) com ajuste atômico de saldos
 ├── get_statement            -> Extrato financeiro filtrado por período e tipo de data
 ├── get_installment_plan     -> Consulta status e parcelas de compras parceladas
 ├── delete_transaction       -> Exclui transações com reversão atômica de saldos

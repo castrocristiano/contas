@@ -382,3 +382,32 @@ class ClearTransactionResponse(BaseModel):
     amount: str
     source_account: SourceAccountSummary
     message: str
+
+
+class UpdateTransactionStatusInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_id: UUID = Field(
+        ...,
+        description="UUID of the transaction whose status will be updated.",
+    )
+    new_status: TransactionStatus = Field(
+        ...,
+        description="Target status for the transaction ('cleared' or 'pending').",
+    )
+    user_id: UUID | None = Field(
+        default=None,
+        description=_OWNER_USER_DESC,
+    )
+
+
+class UpdateTransactionStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_id: UUID
+    previous_status: TransactionStatus
+    new_status: TransactionStatus
+    amount: str
+    source_account: SourceAccountSummary
+    destination_account: SourceAccountSummary | None = None
+    message: str

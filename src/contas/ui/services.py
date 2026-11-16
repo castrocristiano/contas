@@ -2,6 +2,7 @@ import asyncio
 from uuid import UUID
 
 from contas.application.container import get_container
+from contas.domain.enums import TransactionStatus
 from contas.schemas.account import (
     CreateAccountInput,
     DeleteAccountInput,
@@ -17,6 +18,7 @@ from contas.schemas.transaction import (
     GetInstallmentPlanInput,
     GetStatementInput,
     RecordTransactionInput,
+    UpdateTransactionStatusInput,
 )
 from contas.server import create_server
 
@@ -455,6 +457,38 @@ class UIService:
                     user_id=user_id,
                 )
             )
+        )
+
+    @staticmethod
+    def update_transaction_status(
+        transaction_id: UUID,
+        new_status: TransactionStatus | str,
+        user_id: UUID | None = None,
+    ) -> dict:
+        server = get_mcp_server()
+        handler = server._tool_manager._tools["update_transaction_status"].fn
+        status_enum = (
+            TransactionStatus(new_status) if isinstance(new_status, str) else new_status
+        )
+        return run_async(
+            handler(
+                payload=UpdateTransactionStatusInput(
+                    transaction_id=transaction_id,
+                    new_status=status_enum,
+                    user_id=user_id,
+                )
+            )
+        )
+
+    @staticmethod
+    def revert_transaction_to_pending(
+        transaction_id: UUID,
+        user_id: UUID | None = None,
+    ) -> dict:
+        return UIService.update_transaction_status(
+            transaction_id=transaction_id,
+            new_status=TransactionStatus.PENDING,
+            user_id=user_id,
         )
 
     @staticmethod

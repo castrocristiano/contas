@@ -18,7 +18,7 @@ Para explorar os detalhes do sistema, navegue pelos capítulos abaixo ou utilize
 
 2. [🔌 **02. Servidor MCP e Ferramentas**](02-Servidor-MCP-e-Ferramentas)
    - O que é o Model Context Protocol (MCP) e por que adotá-lo.
-   - Catálogo completo das 14 ferramentas expostas para LLMs (incluindo `clear_transaction`).
+   - Catálogo completo das 15 ferramentas expostas para LLMs (incluindo `clear_transaction` e `update_transaction_status`).
    - Como conectar o servidor ao Claude Desktop, Cursor e Antigravity.
    - Schemas de validação estritos com Pydantic v2.
 
@@ -40,7 +40,7 @@ Para explorar os detalhes do sistema, navegue pelos capítulos abaixo ou utilize
    - Passo a passo para execução local com `uv` e migrações com Alembic.
 
 6. [📐 **06. Metodologia Spec-Driven**](06-Metodologia-Spec-Driven)
-   - Como o projeto é guiado pela metodologia Spec Kit (`specs/001` a `024`).
+   - Como o projeto é guiado pela metodologia Spec Kit (`specs/001` a `025`).
    - Ciclo de vida: Especificação (`spec.md`), Planejamento (`plan.md`), Tarefas (`tasks.md`) e Implementação.
    - Skills e Regras do Agente (`.agents/skills/formatter` e `.agents/rules/formatter.md`).
 

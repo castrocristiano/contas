@@ -43,6 +43,8 @@ from contas.schemas.transaction import (
     StatementPeriod,
     StatementResponse,
     StatementSummary,
+    UpdateTransactionStatusInput,
+    UpdateTransactionStatusResponse,
 )
 from contas.utils.installments import add_months, calculate_installments
 
@@ -227,51 +229,11 @@ class GetStatementUseCase:
         self.transaction_repo = transaction_repo
         self.category_repo = category_repo
 
-    async def execute(self, payload: GetStatementInput) -> dict[str, Any]:
-        s_date = datetime.fromisoformat(payload.start_date)
-        if s_date.tzinfo is None:
-            s_date = s_date.replace(tzinfo=UTC)
-        e_date = datetime.fromisoformat(payload.end_date)
-        if e_date.tzinfo is None:
-            e_date = e_date.replace(tzinfo=UTC)
-
-        account = await self.account_repo.get_by_id(
-            payload.account_id, user_id=payload.user_id, only_active=False
-        )
-        if not account:
-            raise AccountNotFoundError(str(payload.account_id))
-
-        status_for_query = None
-        if payload.status_filter == "cleared":
-            status_for_query = "cleared"
-        elif payload.status_filter == "pending":
-            status_for_query = "pending"
-        elif not payload.include_pending:
-            status_for_query = "cleared"
-
-        transactions = await self.transaction_repo.list_by_account(
-            account_id=payload.account_id,
-            user_id=payload.user_id,
-            start_date=s_date,
-            end_date=e_date,
-            date_type=payload.date_type,
-            search=payload.search,
-            status_filter=status_for_query,
-            limit=payload.limit,
-        )
-        if payload.status_filter == "cleared":
-            transactions = [
-                tx for tx in transactions if tx.status == TransactionStatus.CLEARED
-            ]
-        elif payload.status_filter == "pending":
-            transactions = [
-                tx for tx in transactions if tx.status == TransactionStatus.PENDING
-            ]
-        elif not payload.include_pending:
-            transactions = [
-                tx for tx in transactions if tx.status == TransactionStatus.CLEARED
-            ]
-
+    async def _build_statement_items(
+        self,
+        transactions: list[Transaction],
+        user_id: Any,
+    ) -> tuple[Decimal, Decimal, list[StatementItem]]:
         total_income = Decimal("0.00")
         total_expense = Decimal("0.00")
         items: list[StatementItem] = []
@@ -288,7 +250,7 @@ class GetStatementUseCase:
             category_name = None
             if tx.category_id:
                 cat = await self.category_repo.get_by_id(
-                    tx.category_id, user_id=payload.user_id, only_active=False
+                    tx.category_id, user_id=user_id, only_active=False
                 )
                 if cat:
                     category_name = cat.name
@@ -309,6 +271,53 @@ class GetStatementUseCase:
                     total_amount=None,
                 )
             )
+        return total_income, total_expense, items
+
+    async def execute(self, payload: GetStatementInput) -> dict[str, Any]:
+        s_date = datetime.fromisoformat(payload.start_date)
+        if s_date.tzinfo is None:
+            s_date = s_date.replace(tzinfo=UTC)
+        e_date = datetime.fromisoformat(payload.end_date)
+        if e_date.tzinfo is None:
+            e_date = e_date.replace(tzinfo=UTC)
+
+        account = await self.account_repo.get_by_id(
+            payload.account_id, user_id=payload.user_id, only_active=False
+        )
+        if not account:
+            raise AccountNotFoundError(str(payload.account_id))
+
+        filter_cleared_only = (payload.status_filter == "cleared") or (
+            payload.status_filter != "pending" and not payload.include_pending
+        )
+        status_for_query = None
+        if filter_cleared_only:
+            status_for_query = "cleared"
+        elif payload.status_filter == "pending":
+            status_for_query = "pending"
+
+        transactions = await self.transaction_repo.list_by_account(
+            account_id=payload.account_id,
+            user_id=payload.user_id,
+            start_date=s_date,
+            end_date=e_date,
+            date_type=payload.date_type,
+            search=payload.search,
+            status_filter=status_for_query,
+            limit=payload.limit,
+        )
+        if filter_cleared_only:
+            transactions = [
+                tx for tx in transactions if tx.status == TransactionStatus.CLEARED
+            ]
+        elif payload.status_filter == "pending":
+            transactions = [
+                tx for tx in transactions if tx.status == TransactionStatus.PENDING
+            ]
+
+        total_income, total_expense, items = await self._build_statement_items(
+            transactions, payload.user_id
+        )
 
         net = total_income - total_expense
         response = StatementResponse(
@@ -454,7 +463,7 @@ class DeleteTransactionUseCase:
         ).model_dump(mode="json")
 
 
-class ClearTransactionUseCase:
+class UpdateTransactionStatusUseCase:
     def __init__(
         self,
         account_repo: IAccountRepository,
@@ -463,7 +472,57 @@ class ClearTransactionUseCase:
         self.account_repo = account_repo
         self.transaction_repo = transaction_repo
 
-    async def execute(self, payload: ClearTransactionInput) -> dict[str, Any]:
+    async def _apply_cleared_balances(
+        self,
+        source_account: Any,
+        tx: Transaction,
+        effective_user_id: Any,
+    ) -> Any | None:
+        dest_account = None
+        if tx.transaction_type == TransactionType.EXPENSE:
+            source_account.balance -= tx.amount
+        elif tx.transaction_type == TransactionType.INCOME:
+            source_account.balance += tx.amount
+        elif tx.transaction_type == TransactionType.TRANSFER:
+            source_account.balance -= tx.amount
+            if tx.destination_account_id:
+                dest_account = await self.account_repo.get_by_id(
+                    tx.destination_account_id,
+                    user_id=effective_user_id,
+                    only_active=False,
+                )
+                if dest_account:
+                    dest_account.balance += tx.amount
+                    await self.account_repo.update(dest_account)
+        await self.account_repo.update(source_account)
+        return dest_account
+
+    async def _apply_pending_balances(
+        self,
+        source_account: Any,
+        tx: Transaction,
+        effective_user_id: Any,
+    ) -> Any | None:
+        dest_account = None
+        if tx.transaction_type == TransactionType.EXPENSE:
+            source_account.balance += tx.amount
+        elif tx.transaction_type == TransactionType.INCOME:
+            source_account.balance -= tx.amount
+        elif tx.transaction_type == TransactionType.TRANSFER:
+            source_account.balance += tx.amount
+            if tx.destination_account_id:
+                dest_account = await self.account_repo.get_by_id(
+                    tx.destination_account_id,
+                    user_id=effective_user_id,
+                    only_active=False,
+                )
+                if dest_account:
+                    dest_account.balance -= tx.amount
+                    await self.account_repo.update(dest_account)
+        await self.account_repo.update(source_account)
+        return dest_account
+
+    async def execute(self, payload: UpdateTransactionStatusInput) -> dict[str, Any]:
         tx = await self.transaction_repo.get_by_id(
             payload.transaction_id, user_id=payload.user_id
         )
@@ -477,36 +536,72 @@ class ClearTransactionUseCase:
         if not source_account:
             raise AccountNotFoundError(str(tx.source_account_id))
 
-        if tx.status != TransactionStatus.CLEARED:
-            if tx.transaction_type == TransactionType.EXPENSE:
-                source_account.balance -= tx.amount
-            elif tx.transaction_type == TransactionType.INCOME:
-                source_account.balance += tx.amount
-            elif tx.transaction_type == TransactionType.TRANSFER:
-                source_account.balance -= tx.amount
-                if tx.destination_account_id:
-                    dest = await self.account_repo.get_by_id(
-                        tx.destination_account_id,
-                        user_id=effective_user_id,
-                        only_active=False,
-                    )
-                    if dest:
-                        dest.balance += tx.amount
-                        await self.account_repo.update(dest)
-            await self.account_repo.update(source_account)
-            tx.status = TransactionStatus.CLEARED
+        previous_status = tx.status
+        target_status = TransactionStatus(payload.new_status)
+        dest_account = None
+
+        if previous_status != target_status:
+            if target_status == TransactionStatus.CLEARED:
+                dest_account = await self._apply_cleared_balances(
+                    source_account, tx, effective_user_id
+                )
+            elif target_status == TransactionStatus.PENDING:
+                dest_account = await self._apply_pending_balances(
+                    source_account, tx, effective_user_id
+                )
+            tx.status = target_status
             await self.transaction_repo.update(tx)
 
-        return ClearTransactionResponse(
+        dest_summary = None
+        if dest_account:
+            dest_summary = SourceAccountSummary(
+                id=dest_account.id,
+                name=dest_account.name,
+                new_balance=f"{dest_account.balance:.2f}",
+            )
+
+        status_label = (
+            "liquidado" if target_status == TransactionStatus.CLEARED else "pendente"
+        )
+        return UpdateTransactionStatusResponse(
             transaction_id=tx.id,
-            status=tx.status,
+            previous_status=previous_status,
+            new_status=tx.status,
             amount=f"{tx.amount:.2f}",
             source_account=SourceAccountSummary(
                 id=source_account.id,
                 name=source_account.name,
                 new_balance=f"{source_account.balance:.2f}",
             ),
-            message=f"Lançamento '{tx.description}' (R$ {tx.amount:.2f}) liquidado com sucesso na conta '{source_account.name}'.",
+            destination_account=dest_summary,
+            message=f"Lançamento '{tx.description}' (R$ {tx.amount:.2f}) atualizado para status {status_label} na conta '{source_account.name}'.",
+        ).model_dump(mode="json")
+
+
+class ClearTransactionUseCase:
+    def __init__(
+        self,
+        account_repo: IAccountRepository,
+        transaction_repo: ITransactionRepository,
+    ) -> None:
+        self.account_repo = account_repo
+        self.transaction_repo = transaction_repo
+        self._update_uc = UpdateTransactionStatusUseCase(account_repo, transaction_repo)
+
+    async def execute(self, payload: ClearTransactionInput) -> dict[str, Any]:
+        res = await self._update_uc.execute(
+            UpdateTransactionStatusInput(
+                transaction_id=payload.transaction_id,
+                new_status=TransactionStatus.CLEARED,
+                user_id=payload.user_id,
+            )
+        )
+        return ClearTransactionResponse(
+            transaction_id=res["transaction_id"],
+            status=res["new_status"],
+            amount=res["amount"],
+            source_account=SourceAccountSummary(**res["source_account"]),
+            message=res["message"],
         ).model_dump(mode="json")
 
 
