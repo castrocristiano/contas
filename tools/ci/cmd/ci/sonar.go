@@ -95,6 +95,11 @@ var sonarCmd = &cobra.Command{
 			fmt.Printf("⚠️  [contas-ci] Notice on quality profile setup: %v\n", err)
 		}
 
+		gateName := "contas-90-coverage"
+		if err := client.EnsureProjectQualityGate(ctx, projectKey, gateName); err != nil {
+			fmt.Printf("⚠️  [contas-ci] Notice on quality gate setup: %v\n", err)
+		}
+
 		// 6. Generate Formatter reports
 		if err := pipeline.RunFormatCheck(ctx, exec, dir, "/usr/src"); err != nil {
 			fmt.Printf("⚠️  [contas-ci] Formatter check notice: %v\n", err)

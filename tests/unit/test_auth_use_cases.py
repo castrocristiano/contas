@@ -1,19 +1,30 @@
+from uuid import uuid4
+
 import pytest
 
 from contas.application.ports.repositories import IUserRepository
 from contas.application.use_cases.auth import (
+    AdminResetPasswordUseCase,
     ApproveUserUseCase,
     AuthenticateUserUseCase,
+    ChangePasswordUseCase,
+    GoogleOAuthUseCase,
+    ListUsersUseCase,
     RegisterUserUseCase,
 )
 from contas.domain.entities import User
 from contas.domain.errors import (
     AccountPendingApprovalError,
+    InvalidCredentialsError,
     UserAlreadyExistsError,
+    UserNotFoundError,
 )
 from contas.schemas.user import (
+    AdminResetPasswordInput,
     ApproveUserInput,
     AuthenticateUserInput,
+    ChangePasswordInput,
+    GoogleAuthInput,
     RegisterUserInput,
 )
 
@@ -345,3 +356,147 @@ def test_keycloak_oauth_service_urls_and_token_exchange(monkeypatch):
     assert info_fallback.sub == "kc-uuid-999"
     assert info_fallback.username == "cristiano"
     assert "admin" in info_fallback.roles
+
+
+@pytest.mark.anyio
+async def test_google_oauth_use_case():
+    repo = InMemoryUserRepository()
+    uc = GoogleOAuthUseCase(repo)
+
+    # 1. New user (first user) -> approved admin
+    res1 = await uc.execute(
+        GoogleAuthInput(
+            google_id="g1",
+            email="admin@example.com",
+            name="Admin Google",
+            avatar_url="https://avatar.png",
+        )
+    )
+    assert res1["email"] == "admin@example.com"
+    assert res1["role"] == "admin"
+
+    # 2. Existing user by google_id
+    res2 = await uc.execute(
+        GoogleAuthInput(
+            google_id="g1",
+            email="admin@example.com",
+            name="Admin Google",
+        )
+    )
+    assert res2["id"] == res1["id"]
+
+    # 3. Existing user by email but different google_id -> links account
+    u_local = User(
+        name="Local User",
+        email="local@example.com",
+        username="localuser",
+        is_active=True,
+        is_approved=True,
+    )
+    await repo.create(u_local)
+    res3 = await uc.execute(
+        GoogleAuthInput(
+            google_id="g2",
+            email="local@example.com",
+            name="Local User",
+            avatar_url="https://new-avatar.png",
+        )
+    )
+    assert res3["id"] == str(u_local.id)
+    linked = await repo.get_by_id(u_local.id)
+    assert linked.google_id == "g2"
+
+    # 4. Inactive user -> InvalidCredentialsError
+    u_inactive = User(
+        name="Inactive",
+        email="inactive@example.com",
+        username="inactive",
+        google_id="g_inact",
+        is_active=False,
+        is_approved=True,
+    )
+    await repo.create(u_inactive)
+    inact_input = GoogleAuthInput(
+        google_id="g_inact",
+        email="inactive@example.com",
+        name="Inactive",
+    )
+    with pytest.raises(InvalidCredentialsError):
+        await uc.execute(inact_input)
+
+    # 5. Pending user -> AccountPendingApprovalError
+    u_pending = User(
+        name="Pending",
+        email="pending@example.com",
+        username="pending",
+        google_id="g_pend",
+        is_active=True,
+        is_approved=False,
+    )
+    await repo.create(u_pending)
+    pend_input = GoogleAuthInput(
+        google_id="g_pend",
+        email="pending@example.com",
+        name="Pending",
+    )
+    with pytest.raises(AccountPendingApprovalError):
+        await uc.execute(pend_input)
+
+
+@pytest.mark.anyio
+async def test_approve_and_list_users():
+    repo = InMemoryUserRepository()
+    approve_uc = ApproveUserUseCase(repo)
+    list_uc = ListUsersUseCase(repo)
+
+    not_found_input = ApproveUserInput(user_id=str(uuid4()), approve=True)
+    with pytest.raises(UserNotFoundError):
+        await approve_uc.execute(not_found_input)
+
+    u = User(name="Test", email="test@ex.com", username="testuser", is_approved=False)
+    await repo.create(u)
+
+    approved = await approve_uc.execute(
+        ApproveUserInput(user_id=str(u.id), approve=True)
+    )
+    assert approved["is_approved"] is True
+
+    listed = await list_uc.execute()
+    assert len(listed) == 1
+    assert listed[0]["username"] == "testuser"
+
+
+@pytest.mark.anyio
+async def test_password_use_cases_validation():
+    repo = InMemoryUserRepository()
+    change_uc = ChangePasswordUseCase(repo)
+    admin_reset_uc = AdminResetPasswordUseCase(repo)
+
+    change_not_found = ChangePasswordInput(
+        user_id=str(uuid4()),
+        current_password="old",
+        new_password="newpassword123",
+    )
+    with pytest.raises(UserNotFoundError):
+        await change_uc.execute(change_not_found)
+
+    admin_not_found = AdminResetPasswordInput(
+        target_user_id=str(uuid4()), new_password="newpassword123"
+    )
+    with pytest.raises(UserNotFoundError):
+        await admin_reset_uc.execute(admin_not_found)
+
+    u = User(name="User", email="u@ex.com", username="uuser", is_active=True)
+    await repo.create(u)
+
+    short_change = ChangePasswordInput.model_construct(
+        user_id=str(u.id), current_password="old", new_password="123"
+    )
+    with pytest.raises(ValueError, match="mínimo 6 caracteres"):
+        await change_uc.execute(short_change)
+
+    short_admin = AdminResetPasswordInput.model_construct(
+        target_user_id=str(u.id), new_password="123"
+    )
+    with pytest.raises(ValueError, match="mínimo 6 caracteres"):
+        await admin_reset_uc.execute(short_admin)

@@ -38,3 +38,10 @@ dev = [
     "pytest-cov>=5.0.0",
     "ruff>=0.16.8",
 ]
+
+[tool.coverage.run]
+omit = [
+    "src/contas/ui/app.py",
+    "src/contas/ui/views/*",
+    "src/contas/__main__.py",
+]

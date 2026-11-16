@@ -49,6 +49,37 @@ def test_verify_session_token_malformed():
     assert verify_session_token("") is None
 
 
+def test_google_oauth_service():
+    from unittest.mock import MagicMock, patch
+
+    from contas.security.oauth_google import GoogleOAuthService
+
+    svc = GoogleOAuthService("client_id", "client_secret", "https://redirect.com")
+    assert svc.is_configured is True
+    assert "https://accounts.google.com/o/oauth2/v2/auth" in svc.get_authorization_url()
+
+    unconfigured = GoogleOAuthService()
+    assert unconfigured.is_configured is False
+
+    mock_resp_token = MagicMock()
+    mock_resp_token.json.return_value = {"access_token": "token123"}
+    mock_resp_user = MagicMock()
+    mock_resp_user.json.return_value = {
+        "sub": "g123",
+        "email": "user@gmail.com",
+        "name": "User Google",
+        "picture": "pic.jpg",
+    }
+
+    with (
+        patch("requests.post", return_value=mock_resp_token),
+        patch("requests.get", return_value=mock_resp_user),
+    ):
+        info = svc.exchange_code_for_user_info("code123")
+        assert info.google_id == "g123"
+        assert info.email == "user@gmail.com"
+
+
 def test_verify_session_token_missing_sub():
     secret = "test-secret-key-12345-very-long-secret-key-for-hmac-sha256"
     token = jwt.encode({"hello": "world"}, secret, algorithm="HS256")
